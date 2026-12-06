@@ -87,6 +87,76 @@
   </section>
 </div>
 
+<section class="card migration-card">
+  <h2>3. 目录迁移（搬位置但旧路径仍可读）</h2>
+  <p class="migration-intro">
+    从目录树选择<strong>待迁移目录</strong>与<strong>新父目录</strong>。迁移后旧路径变成指向新目录的
+    相对符号链接；随迁的相对链接若指向子树外的盘内普通文件会自动重写，仍读到原目标。
+    新父目录下出现仅大小写不同的同名占位时按不区分大小写<strong>拒绝迁移</strong>；中途失败自动复原。
+  </p>
+  <form method="post" action="{{ url_for('migrate') }}" class="migration-form" id="migration-form">
+    <div class="migrate-field">
+      <label for="source-select">待迁移目录</label>
+      <select name="source" id="source-select" required>
+        <option value="" disabled selected>— 选择要搬走的目录 —</option>
+        {% for d in directories %}
+          <option value="{{ d }}">📁 {{ d }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="migrate-arrow">⤵️</div>
+    <div class="migrate-field">
+      <label for="parent-select">新父目录</label>
+      <select name="new_parent" id="parent-select" required>
+        <option value="" disabled selected>— 选择搬到哪个父目录下 —</option>
+        <option value=".">/（盘根）</option>
+        {% for d in directories %}
+          <option value="{{ d }}">📁 {{ d }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary" id="migrate-btn">执行迁移</button>
+      <span class="hint">与恢复共用同一把盘锁，判重只基于迁移前/完成后的盘面</span>
+    </div>
+  </form>
+  <details class="help-details">
+    <summary>演示建议</summary>
+    <ol>
+      <li>先点“写入演示旧文件”，会生成 <code>MigrateMe/</code>（含内部链接与指向 <code>shared/</code> 的外部链接）和 <code>archive/</code> 父目录。</li>
+      <li>待迁移目录选 <code>MigrateMe</code>，新父目录选 <code>archive/2026</code>，执行迁移。</li>
+      <li>迁移后旧路径 <code>MigrateMe</code> 是相对链接，仍可读 <code>MigrateMe/readme.txt</code>；外部链接被重写但仍读到 <code>shared/outside-note.txt</code>。</li>
+      <li>再上传一个含 <code>MigrateMe/...</code> 旧入口的 TAR，恢复器会把旧入口当已占用路径另找落点，不会借链接写进新目录。</li>
+    </ol>
+  </details>
+</section>
+
+{% if recent_migrations %}
+<section class="card">
+  <h2>最近目录迁移</h2>
+  <table class="plain-table">
+    <thead><tr><th>时间 (UTC)</th><th>源目录</th><th>新位置</th><th>状态</th><th></th></tr></thead>
+    <tbody>
+    {% for m in recent_migrations %}
+      <tr>
+        <td class="nowrap">{{ m.created_at }}</td>
+        <td><code>{{ m.source_rel }}</code></td>
+        <td><code>{{ m.destination_rel or '—' }}</code></td>
+        <td>
+          {% if m.status == 'committed' %}
+            <span class="badge badge-ok">已提交</span>
+          {% else %}
+            <span class="badge badge-fail">已复原/失败</span>
+          {% endif %}
+        </td>
+        <td><a class="btn btn-small" href="{{ url_for('migration_view', rid=m.id) }}">查看报告</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
 {% if recent_reports %}
 <section class="card">
   <h2>最近还原报告</h2>
@@ -114,14 +184,16 @@
 {% endif %}
 
 <section class="card rules-card">
-  <h2>判重与落盘规则</h2>
+  <h2>判重、迁移与落盘规则</h2>
   <ol class="rules">
     <li><strong>判重键：</strong>相对路径逐段拼接后 <code>casefold()</code>，因此 <code>Report.txt</code>、<code>report.txt</code>、<code>REPORT.TXT</code> 视为同名。</li>
     <li><strong>目录合用：</strong>CI 命中的双方都是目录时，归档目录映射到已有目录，子项路径前缀跟随实际目录。</li>
     <li><strong>撞名让位：</strong>其余情况新条目改放到 <code>原名.restored-&lt;n&gt;扩展名</code>，编号在 CI 命名空间内递增，保证不与任何现有/本批路径冲突。</li>
-    <li><strong>旧文件保留：</strong>应用从不打开覆盖目标已有路径；种子旧文件与历史还原结果始终原样保留。</li>
-    <li><strong>链接重写：</strong>相对链接先按链接所在归档目录解析到归档内普通文件，再取该文件实际落盘路径，用 <code>os.path.relpath</code> 重算相对目标串。</li>
+    <li><strong>旧文件保留：</strong>应用从不打开覆盖目标已有路径；任何写入路径都不得穿过符号链接（防止借迁移兼容链接写穿到新目录）。</li>
+    <li><strong>链接重写：</strong>相对链接先按链接所在目录解析到目标，再取目标实际路径用 <code>os.path.relpath</code> 重算相对目标串。</li>
     <li><strong>整批事务：</strong>先纯规划（零写入），再带日志写入并逐文件校验；任何错误逆序回滚本批新建内容。</li>
+    <li><strong>目录迁移：</strong>新父目录下存在仅大小写不同的同名占位即拒绝；迁移后旧路径放<strong>相对符号链接</strong>接新目录；随迁相对链接若指向子树外的盘内普通文件则重写、仍读原目标，绝对/逃逸/非普通目标一律拒绝；中途失败按日志复原目录与链接。</li>
+    <li><strong>互斥判重：</strong>迁移与恢复共用同一把跨进程盘锁，判重只可能基于迁移前或迁移完成后的盘面，绝不基于迁移中间态。</li>
   </ol>
 </section>
 
@@ -147,6 +219,19 @@
     btn.disabled = true;
     btn.textContent = '还原中，请稍候…';
   });
+
+  var migForm = document.getElementById('migration-form');
+  if (migForm) {
+    migForm.addEventListener('submit', function (e) {
+      var src = document.getElementById('source-select').value;
+      var parent = document.getElementById('parent-select').value;
+      if (!src || !parent) { e.preventDefault(); alert('请先选择待迁移目录和新父目录。'); return; }
+      if (src === parent) { e.preventDefault(); alert('待迁移目录与新父目录不能相同。'); return; }
+      var btn = document.getElementById('migrate-btn');
+      btn.disabled = true;
+      btn.textContent = '迁移中，请稍候…';
+    });
+  }
 })();
 </script>
 {% endblock %}

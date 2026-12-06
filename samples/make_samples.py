@@ -183,9 +183,39 @@ def build_bad_link() -> Path:
     return b.write(PACKAGES_DIR / "bad-link.tar")
 
 
+def build_old_name_upload() -> Path:
+    """旧目录名上传包：迁移后 MigrateMe 已是指向新目录的兼容符号链接。
+
+    恢复器必须把旧入口 ``MigrateMe/...`` 视为已占用路径，在同层另找
+    ``MigrateMe.restored-<n>/...`` 落点，绝不能沿兼容符号链接写进新目录。
+    同时包含一个外部链接，验证恢复侧链接重写逻辑不被符号链接目录干扰。
+    """
+    b = TarBuilder()
+    b.dir("MigrateMe")
+    b.file(
+        "MigrateMe/old-entry.txt",
+        "ARCHIVE-CONTENT: MigrateMe/old-entry.txt\n"
+        "我以迁移前的旧目录名上传。迁移后 MigrateMe 是兼容符号链接，\n"
+        "我应被改放到 MigrateMe.restored-N/old-entry.txt，而不是写进新目录。\n",
+    )
+    b.file(
+        "MigrateMe/notes/note.txt",
+        "ARCHIVE-CONTENT: MigrateMe/notes/note.txt\n"
+        "深层旧入口同样需要整体改位，不能沿旧路径链接写穿。\n",
+    )
+    b.dir("MigrateMe/links")
+    b.symlink("MigrateMe/links/back", "../old-entry.txt")
+    return b.write(PACKAGES_DIR / "old-name-upload.tar")
+
+
 def build_all() -> list[Path]:
     PACKAGES_DIR.mkdir(parents=True, exist_ok=True)
-    paths = [build_case_collision(), build_crossdir_links(), build_bad_link()]
+    paths = [
+        build_case_collision(),
+        build_crossdir_links(),
+        build_bad_link(),
+        build_old_name_upload(),
+    ]
     for p in paths:
         print(f"generated {p.relative_to(PACKAGES_DIR.parent.parent)} "
               f"({p.stat().st_size} bytes)")

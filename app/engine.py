@@ -325,9 +325,27 @@ def _rel(path: Path, root: Path) -> str:
     return path.relative_to(root).as_posix()
 
 
+def _assert_no_symlink_in_chain(dest: Path, root: Path) -> None:
+    """确保从盘根到 dest 的每一级都不是符号链接。
+
+    迁移功能会在旧路径留下指向新目录的相对符号链接；恢复上传时若有同名
+    旧入口，判重会把它视为已占用并改位，但这里再加一道纵深防御：任何写入
+    路径都不得穿过符号链接，避免借链接把数据写进迁移后的真实目录（写穿）。
+    """
+    cur = root
+    for part in dest.relative_to(root).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ApplyError(
+                f"写入路径经过符号链接 {_rel(cur, root)}，拒绝沿链接落盘（防止写穿到目录外）"
+            )
+
+
 def _ensure_dir(dest: Path, root: Path, journal: list[JournalItem]) -> None:
     if dest.is_symlink():
         raise ApplyError(f"目录路径被符号链接占用，拒绝写入: {_rel(dest, root)}")
+    # 纵深防御：祖先链上的任何一级符号链接都意味着可能写穿到其他目录
+    _assert_no_symlink_in_chain(dest, root)
     if dest.exists():
         if not dest.is_dir():
             raise ApplyError(f"目录路径被非目录文件占用，拒绝写入: {_rel(dest, root)}")

@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% block title %}目录迁移 · {{ report.source_rel if report else '结果' }}{% endblock %}
+{% block content %}
+{% if report and report.status == 'committed' %}
+<div class="result-head">
+  <div>
+    <h1>目录迁移完成，旧路径仍可读</h1>
+    <p class="lead">
+      目录 <code>{{ report.source_rel }}</code> 已整体移动到
+      <code>{{ report.destination_rel }}</code>，旧路径
+      <code>{{ report.source_rel }}</code> 现为指向新目录的<strong>相对符号链接</strong>，
+      使用方按旧路径读取不受影响。
+    </p>
+  </div>
+  <div class="head-actions">
+    <a class="btn btn-secondary" href="{{ url_for('index') }}">返回恢复页</a>
+    <a class="btn btn-small" href="{{ url_for('migration_view', rid=report.id) }}">报告固定链接</a>
+  </div>
+</div>
+
+<section class="card summary-card">
+  <div class="stat"><span class="stat-num">{{ report.counts.steps }}</span><span class="stat-label">迁移步骤</span></div>
+  <div class="stat stat-ok"><span class="stat-num">{{ report.counts.moved }}</span><span class="stat-label">目录移动</span></div>
+  <div class="stat stat-link"><span class="stat-num">{{ report.counts.compat_links }}</span><span class="stat-label">旧路径兼容链接</span></div>
+  <div class="stat stat-warn"><span class="stat-num">{{ report.counts.links_rewritten }}</span><span class="stat-label">随迁链接重写</span></div>
+  <div class="stat"><span class="stat-num">{{ report.counts.links_kept }}</span><span class="stat-label">随迁链接保持</span></div>
+  <div class="stat stat-time"><span class="stat-num">{{ report.counts.elapsed_ms }}<small>ms</small></span><span class="stat-label">耗时</span></div>
+</section>
+
+<div class="notice notice-ok">
+  ✅ 迁移已提交：目录同盘改名移动、旧路径相对链接可跟随、随迁外部链接已重写到原目标文件。
+  报告 ID：<code>{{ report.id }}</code> · 时间：<code>{{ report.created_at }}</code>
+</div>
+
+<section class="card">
+  <h2>迁移步骤与链接处理</h2>
+  <div class="table-wrap">
+  <table class="mapping-table">
+    <thead>
+      <tr>
+        <th style="width:16%">处置</th>
+        <th style="width:30%">路径</th>
+        <th style="width:30%">链接 旧 → 新</th>
+        <th style="width:24%">说明</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for row in report.steps %}
+      <tr class="row-{{ row.kind }}">
+        <td><span class="kind-tag kind-symlink">{{ row.kind_label }}</span></td>
+        <td class="mono">{{ row.path }}</td>
+        <td class="mono">
+          {% if row.old_link_target %}
+            <span class="old-link">{{ row.old_link_target }}</span>
+            {% if row.new_link_target and row.new_link_target != row.old_link_target %}
+              <span class="rewrite-arrow">→</span><span class="new-link">{{ row.new_link_target }}</span>
+            {% else %}
+              <span class="link-note">（保持）</span>
+            {% endif %}
+          {% elif row.new_link_target %}
+            <span class="new-link">{{ row.new_link_target }}</span>
+          {% endif %}
+        </td>
+        <td class="note-cell">{{ row.detail }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+{% if tree %}
+<section class="card">
+  <h2>迁移后目标盘目录（{{ tree|length }} 项，最多显示 500）</h2>
+  <div class="tree-box tree-box-compact">
+    <table class="tree-table">
+      <tbody>
+      {% for e in tree %}
+        <tr class="tree-row kind-{{ e.kind }}">
+          <td class="tree-path" style="padding-left: {{ (e.depth - 1) * 16 }}px">
+            {% if e.kind == 'dir' %}📁{% elif e.kind == 'symlink' %}🔗{% else %}📄{% endif %}
+            <span>{{ e.rel }}</span>
+          </td>
+          <td class="tree-size">{% if e.kind == 'file' %}{{ e.size }} B{% endif %}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+<p class="back-link"><a href="{{ url_for('index') }}">← 返回目录树继续操作</a></p>
+
+{% elif report and report.error %}
+{% set err = report.error %}
+<section class="card error-card">
+  <div class="error-icon">⛔</div>
+  <h1>目录迁移失败，盘面已复原</h1>
+  <p class="lead">迁移
+    <code>{{ report.source_rel }}</code> → <code>{{ report.new_parent_rel }}</code>
+    在
+    <strong>
+      {% if err.stage == 'plan' %}规划阶段（判重 / 链接校验，尚未写盘）
+      {% elif err.stage == 'apply' %}执行阶段（已按日志逆序复原目录与链接）
+      {% elif err.stage == 'rollback' %}复原阶段（需人工检查）
+      {% else %}{{ err.stage }}{% endif %}
+    </strong>
+    失败。</p>
+  <div class="error-box">
+    <div><span class="error-label">错误类型</span><code>{{ err.type }}</code></div>
+    <div><span class="error-label">错误信息</span><span>{{ err.message }}</span></div>
+    {% if report.rollback_detail %}
+      <div><span class="error-label">复原详情</span><span>{{ report.rollback_detail }}</span></div>
+    {% endif %}
+  </div>
+  <div class="notice notice-fail">
+    🔒 事务保证：规划阶段零写入；执行阶段失败会删除兼容链接、还原被改写的链接串并把目录移回原位。
+    报告 ID：<code>{{ report.id }}</code>
+  </div>
+  <div class="form-actions">
+    <a class="btn btn-primary" href="{{ url_for('index') }}">返回目录树重试</a>
+  </div>
+</section>
+
+{% else %}
+<section class="card error-card">
+  <div class="error-icon">⛔</div>
+  <h1>目录迁移请求无效</h1>
+  <p class="lead">{{ message or '迁移失败。' }}</p>
+  <div class="form-actions">
+    <a class="btn btn-primary" href="{{ url_for('index') }}">返回目录树</a>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

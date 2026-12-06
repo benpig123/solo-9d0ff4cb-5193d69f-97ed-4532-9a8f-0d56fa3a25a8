@@ -1,4 +1,4 @@
-.PHONY: samples test run seed reset gunicorn clean-data
+.PHONY: samples test test-migrate run seed reset gunicorn clean-data
 
 PYTHON ?= python3
 
@@ -7,6 +7,10 @@ samples:
 
 test:
 	$(PYTHON) scripts/selftest.py
+	$(PYTHON) scripts/selftest_migration.py
+
+test-migrate:
+	$(PYTHON) scripts/selftest_migration.py
 
 seed:
 	$(PYTHON) -m app.cli seed --target data/demo_target

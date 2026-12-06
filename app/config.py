@@ -23,6 +23,9 @@ class Settings:
         )
         self.upload_dir = Path(get("UPLOAD_DIR", str(self.data_dir / "uploads")))
         self.report_dir = Path(get("REPORT_DIR", str(self.data_dir / "reports")))
+        self.migration_report_dir = Path(
+            get("MIGRATION_REPORT_DIR", str(self.data_dir / "migration_reports"))
+        )
         self.secret_key = get("SECRET_KEY", "dev-only-ci-restore-secret-key")
         self.max_upload_bytes = int(get("MAX_UPLOAD_BYTES", str(256 * 1024 * 1024)))
         self.host = get("HOST", "0.0.0.0")
@@ -30,5 +33,6 @@ class Settings:
         self.allowed_suffixes = (".tar", ".tgz", ".tar.gz")
 
     def ensure_dirs(self) -> None:
-        for d in (self.data_dir, self.restore_root, self.upload_dir, self.report_dir):
+        for d in (self.data_dir, self.restore_root, self.upload_dir,
+                  self.report_dir, self.migration_report_dir):
             d.mkdir(parents=True, exist_ok=True)

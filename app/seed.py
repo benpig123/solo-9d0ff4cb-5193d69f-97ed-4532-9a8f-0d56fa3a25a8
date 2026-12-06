@@ -51,6 +51,91 @@ class TreeEntry:
     depth: int
 
 
+# ---------------------------------------------------------------------------
+# 目录迁移演示种子
+# ---------------------------------------------------------------------------
+
+# 迁移演示树的普通文件（rel -> 内容）。设计要点：
+# - MigrateMe/ 是待迁移目录，内部既有普通文件，也有相对符号链接；
+# - shared/outside-note.txt 位于 MigrateMe 子树之外（盘内普通文件），
+#   MigrateMe/links/ext_note 以相对路径指向它，迁移后该链接必须被重写、
+#   仍读到原文件；
+# - MigrateMe/inner/inside.txt 位于子树内，MigrateMe/links/inside_link
+#   指向它，迁移后相对位置不变、链接串保持。
+MIGRATION_FILES: dict[str, str] = {
+    "MigrateMe/inner/inside.txt": (
+        "【迁移演示】位于待迁移目录子树内的普通文件。\n"
+        "随目录一起搬走；指向它的相对链接相对位置不变，链接串保持。\n"
+        "MIGRATION-MARKER: inside.txt\n"
+    ),
+    "MigrateMe/readme.txt": (
+        "【迁移演示】MigrateMe 目录将被搬到 archive/2026/ 之下，\n"
+        "旧路径 MigrateMe 会变成相对符号链接，使用方仍可按旧路径读取本文件。\n"
+        "MIGRATION-MARKER: MigrateMe/readme.txt\n"
+    ),
+    "shared/outside-note.txt": (
+        "【迁移演示】位于待迁移目录子树之外的盘内普通文件。\n"
+        "MigrateMe/links/ext_note 以相对链接指向我；目录搬走后，\n"
+        "该链接必须重写相对指向，仍读到这份原文件而不是断链。\n"
+        "MIGRATION-MARKER: shared/outside-note.txt\n"
+    ),
+}
+
+# 迁移演示树的相对符号链接：rel -> link target（相对该链接所在目录）
+MIGRATION_SYMLINKS: dict[str, str] = {
+    "MigrateMe/links/inside_link": "../inner/inside.txt",
+    "MigrateMe/links/ext_note": "../../shared/outside-note.txt",
+}
+
+
+def seed_migration_demo(root: str | Path) -> list[str]:
+    """幂等写入目录迁移演示树，返回本次新建的相对路径（含符号链接）。"""
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    created: list[str] = []
+    # 预置的迁移落点父目录（网页下拉中直接可选）
+    archive_parent = root / "archive/2026"
+    if not archive_parent.exists():
+        archive_parent.mkdir(parents=True, exist_ok=True)
+        created.append("archive/2026")
+    for rel, content in MIGRATION_FILES.items():
+        dest = root / rel
+        if dest.exists() or dest.is_symlink():
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding="utf-8")
+        created.append(rel)
+    for rel, target in MIGRATION_SYMLINKS.items():
+        link = root / rel
+        if link.exists() or link.is_symlink():
+            continue
+        link.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(target, link)
+        created.append(rel)
+    return created
+
+
+def list_directories(root: str | Path, limit: int = 500) -> list[str]:
+    """列出盘内全部真实目录（不跟随符号链接）的相对 POSIX 路径，供网页下拉选择。"""
+    root = Path(root)
+    if not root.exists():
+        return []
+    dirs: list[str] = []
+    for dirpath, dirnames, _filenames in os.walk(root, followlinks=False):
+        dp = Path(dirpath)
+        kept: list[str] = []
+        for d in dirnames:
+            p = dp / d
+            if p.is_symlink():
+                continue  # 兼容链接目录不参与“真实目录”选择
+            kept.append(d)
+            dirs.append(p.relative_to(root).as_posix())
+        dirnames[:] = kept
+    dirs.sort()
+    return dirs[:limit]
+
+
+
 def seed_demo(root: str | Path, *, overwrite: bool = False) -> list[str]:
     """写入遗留演示文件。已存在的路径默认保留不动，返回本次新建的相对路径。"""
     root = Path(root)

@@ -34,7 +34,18 @@ from .engine import (
     failure_report,
     restore_tar,
 )
-from .seed import list_tree, reset_demo, seed_demo
+from .migration import (
+    MigrationReport,
+    migrate_directory,
+    migration_failure_report,
+)
+from .seed import (
+    list_directories,
+    list_tree,
+    reset_demo,
+    seed_demo,
+    seed_migration_demo,
+)
 
 
 def _safe_upload_name(original: str) -> str:
@@ -88,6 +99,46 @@ def _recent_reports(settings: Settings, limit: int = 6) -> list[dict]:
     return items
 
 
+def _save_migration_report(settings: Settings, report: MigrationReport) -> Path:
+    path = settings.migration_report_dir / f"{report.id}.json"
+    path.write_text(
+        json.dumps(report.to_json(), ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return path
+
+
+def _load_migration_report(settings: Settings, rid: str) -> MigrationReport:
+    if not rid or not all(c.isalnum() for c in rid):
+        abort(404)
+    path = settings.migration_report_dir / f"{rid}.json"
+    if not path.is_file():
+        abort(404)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return MigrationReport(**data)
+
+
+def _recent_migrations(settings: Settings, limit: int = 6) -> list[dict]:
+    if not settings.migration_report_dir.exists():
+        return []
+    items = []
+    for p in sorted(settings.migration_report_dir.glob("*.json"),
+                    key=lambda p: p.stat().st_mtime, reverse=True)[:limit]:
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            items.append(
+                {
+                    "id": data["id"],
+                    "created_at": data["created_at"],
+                    "source_rel": data.get("source_rel", ""),
+                    "destination_rel": data.get("destination_rel", ""),
+                    "status": data["status"],
+                }
+            )
+        except (json.JSONDecodeError, KeyError, OSError):
+            continue
+    return items
+
+
 def create_app(config_overrides: dict | None = None) -> Flask:
     settings = Settings(config_overrides)
     settings.ensure_dirs()
@@ -118,16 +169,20 @@ def create_app(config_overrides: dict | None = None) -> Flask:
             settings=settings,
             tree=tree,
             seeded=seeded,
+            directories=list_directories(settings.restore_root),
             recent_reports=_recent_reports(settings),
+            recent_migrations=_recent_migrations(settings),
         )
 
     @app.post("/demo/seed")
     def demo_seed():
         created = seed_demo(settings.restore_root)
+        created += seed_migration_demo(settings.restore_root)
         if created:
-            flash(f"已写入 {len(created)} 个演示旧文件：{', '.join(created)}", "ok")
+            flash(f"已写入 {len(created)} 个演示条目（含迁移演示树）：{', '.join(created[:6])}"
+                  + (" …" if len(created) > 6 else ""), "ok")
         else:
-            flash("演示旧文件均已存在，未改动目标盘任何内容。", "ok")
+            flash("演示旧文件/迁移演示树均已存在，未改动目标盘任何内容。", "ok")
         return redirect(url_for("index"))
 
     @app.post("/demo/reset")
@@ -143,6 +198,60 @@ def create_app(config_overrides: dict | None = None) -> Flask:
             return render_template("error.html", report=report, settings=settings), 422
         return render_template("result.html", report=report, settings=settings,
                                tree=None)
+
+    @app.get("/migrations/<rid>")
+    def migration_view(rid: str):
+        report = _load_migration_report(settings, rid)
+        if report.status != "committed":
+            return render_template(
+                "migration_result.html", report=report, settings=settings, tree=None
+            ), 422
+        return render_template(
+            "migration_result.html", report=report, settings=settings,
+            tree=list_tree(settings.restore_root),
+        )
+
+    @app.post("/migrate")
+    def migrate():
+        source_rel = (request.form.get("source") or "").strip()
+        new_parent_rel = (request.form.get("new_parent") or "").strip()
+        if not source_rel or not new_parent_rel:
+            return render_template(
+                "migration_result.html",
+                report=None,
+                settings=settings,
+                tree=list_tree(settings.restore_root),
+                message="请在目录树中选择“待迁移目录”和“新父目录”。",
+            ), 422
+
+        try:
+            report = migrate_directory(settings.restore_root, source_rel, new_parent_rel)
+        except RestoreError as exc:
+            report = migration_failure_report(
+                settings.restore_root, source_rel, new_parent_rel, exc
+            )
+            with contextlib.suppress(OSError):
+                _save_migration_report(settings, report)
+            app.logger.warning("migration failed: %s: %s", exc.stage, exc)
+            return render_template(
+                "migration_result.html", report=report,
+                settings=settings, tree=list_tree(settings.restore_root),
+            ), 422
+        except Exception as exc:  # noqa: BLE001 - 页面展示失败而非白页
+            app.logger.exception("unexpected migration error")
+            return render_template(
+                "migration_result.html",
+                report=None,
+                settings=settings,
+                tree=list_tree(settings.restore_root),
+                message=f"迁移过程发生未预期错误：{type(exc).__name__}: {exc}",
+            ), 500
+
+        _save_migration_report(settings, report)
+        return render_template(
+            "migration_result.html", report=report, settings=settings,
+            tree=list_tree(settings.restore_root),
+        )
 
     @app.post("/restore")
     def restore():

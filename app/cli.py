@@ -14,17 +14,69 @@ import sys
 from pathlib import Path
 
 from .engine import RestoreError, restore_tar
-from .seed import list_tree, reset_demo, seed_demo
+from .migration import RestoreError as MigrationError, migrate_directory
+from .seed import (
+    list_tree,
+    reset_demo,
+    seed_demo,
+    seed_migration_demo,
+)
 
 
 def _cmd_seed(args: argparse.Namespace) -> int:
     created = seed_demo(args.target)
+    created += seed_migration_demo(args.target)
     if created:
-        print("已写入演示旧文件:")
+        print("已写入演示条目（含目录迁移演示树）:")
         for rel in created:
             print(f"  + {rel}")
     else:
-        print("演示旧文件均已存在，未改动。")
+        print("演示旧文件/迁移演示树均已存在，未改动。")
+    return 0
+
+
+def _cmd_seed_migration(args: argparse.Namespace) -> int:
+    created = seed_migration_demo(args.target)
+    if created:
+        print("已写入目录迁移演示树:")
+        for rel in created:
+            print(f"  + {rel}")
+    else:
+        print("迁移演示树已存在，未改动。")
+    return 0
+
+
+def _cmd_migrate(args: argparse.Namespace) -> int:
+    try:
+        report = migrate_directory(args.target, args.source, args.new_parent)
+    except MigrationError as exc:
+        print(f"迁移失败（阶段={exc.stage}，盘面已复原/未写入）：{exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(report.to_json(), ensure_ascii=False, indent=2))
+        return 0
+
+    print(
+        f"迁移成功并已提交：{report.source_rel} -> {report.destination_rel}（盘 {report.target_root}）"
+    )
+    c = report.counts
+    print(
+        f"步骤 {c['steps']}（移动 {c['moved']} / 兼容链接 {c['compat_links']} / "
+        f"随迁链接重写 {c['links_rewritten']} / 保持 {c['links_kept']}）；"
+        f"耗时 {c.get('elapsed_ms')} ms"
+    )
+    print(f"{'处置':<16} {'路径':<34} 详情 / 链接变化")
+    print("-" * 110)
+    for row in report.steps:
+        tail = row["detail"]
+        if row["old_link_target"] and row["new_link_target"] != row["old_link_target"]:
+            tail += f"  [{row['old_link_target']} -> {row['new_link_target']}]"
+        print(f"{row['kind_label']:<16} {row['path']:<34} {tail}")
+    if args.tree:
+        print("\n目标盘当前内容：")
+        for e in list_tree(args.target):
+            print(f"  {'  ' * (e.depth - 1)}{e.rel}")
     return 0
 
 
@@ -74,13 +126,25 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="大小写不敏感 TAR 还原演示工具")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_seed = sub.add_parser("seed", help="写入演示用旧文件")
+    p_seed = sub.add_parser("seed", help="写入演示用旧文件 + 迁移演示树")
     p_seed.add_argument("--target", default="data/demo_target")
     p_seed.set_defaults(func=_cmd_seed)
+
+    p_seed_mig = sub.add_parser("seed-migration", help="仅写入目录迁移演示树")
+    p_seed_mig.add_argument("--target", default="data/demo_target")
+    p_seed_mig.set_defaults(func=_cmd_seed_migration)
 
     p_reset = sub.add_parser("reset", help="清空演示目录")
     p_reset.add_argument("--target", default="data/demo_target")
     p_reset.set_defaults(func=_cmd_reset)
+
+    p_migrate = sub.add_parser("migrate", help="迁移目录（旧路径放相对兼容链接）")
+    p_migrate.add_argument("--source", required=True, help="待迁移目录（相对盘根）")
+    p_migrate.add_argument("--new-parent", required=True, help="新父目录（相对盘根，. 表示盘根）")
+    p_migrate.add_argument("--target", default="data/demo_target")
+    p_migrate.add_argument("--json", action="store_true", help="输出 JSON 报告")
+    p_migrate.add_argument("--tree", action="store_true", help="迁移后列出目标树")
+    p_migrate.set_defaults(func=_cmd_migrate)
 
     p_restore = sub.add_parser("restore", help="还原 TAR 到目标目录")
     p_restore.add_argument("--tar", required=True)
